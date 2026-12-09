@@ -1,4 +1,4 @@
-# Nextflow
+# Nextflow. These patterns match at any depth, so they cover each pipeline folder.
 .nextflow/
 .nextflow.log*
 work/

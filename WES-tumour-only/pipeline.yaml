@@ -1,0 +1,209 @@
+# =============================================================================
+# WES tumour-only -> neoepitope candidates
+#
+# Four nf-core pipelines in a chain:
+#
+#   1. sarek                     tumour FASTQ           -> tumour-only VCF
+#   2. epitopeprediction_fasta   VCF                    -> mutated protein FASTA
+#   3. mhcquant                  MS raw files + FASTA   -> identified peptides
+#   4. epitopeprediction_binding identified peptides    -> MHC binding predictions
+#
+# READ THIS FIRST. Without a matched normal, nothing separates a somatic
+# mutation from a variant the patient inherited. On one exome pair measured in
+# this lab, Mutect2 tumour-only passed 1,330 calls where the same tumour against
+# its own normal passed 734. Roughly half of what this pipeline calls somatic is
+# germline. Those become self peptides, not neoepitopes. Use the paired folder
+# whenever a normal exists. See README.md.
+#
+# Edit this file, then run ./run.sh. Every value below is a real parameter of
+# the pipeline named by its stage, except the keys that start with `_`.
+# Those are notes for you. run.sh drops them.
+#
+# Values written as CHANGE_ME must be set before the stage runs. run.sh stops
+# and names them if you forget.
+# =============================================================================
+
+
+# -----------------------------------------------------------------------------
+# Settings run.sh uses. These are not nextflow parameters.
+# -----------------------------------------------------------------------------
+run:
+  profile: docker          # docker, singularity or conda
+  workdir: work            # nextflow cache. Keep it across runs so -resume works
+  outdir: results          # all four stages write under here. Rename per cohort
+
+  # HLA typing, one row per patient. See assets/patients.csv.
+  patients: assets/patients.csv
+
+  # Canonical proteome, concatenated with each patient's variant FASTA before
+  # the MS search. Without it the search database holds only mutation windows,
+  # every self peptide goes unassigned, and the FDR is meaningless.
+  # Download: https://www.uniprot.org/proteomes/UP000005640 (reviewed, FASTA)
+  reference_proteome: CHANGE_ME   # e.g. ../references/UP000005640_reviewed.fasta
+
+
+# -----------------------------------------------------------------------------
+# Stage 1 — nf-core/sarek: FASTQ -> VCF
+# -----------------------------------------------------------------------------
+sarek:
+  _version: "3.9.0"
+  _note: |
+    3.9.0 is the version this folder is validated against. 3.12.0 is current.
+    3.12.0 sorts --intervals into reference order itself and fails early on a
+    bad BED, so build_bed.sh matters less there. It also changes caller
+    defaults. Do not bump it mid-cohort: calls made by two versions are not
+    comparable.
+  _samplesheet: assets/samplesheet.csv
+  _tools_note: |
+    Mutect2 in tumour-only mode, and Manta for structural variants. Strelka is
+    not here: sarek has no tumour-only Strelka, only a somatic model that needs
+    a normal and a germline model that would call the tumour as if it were one.
+    HaplotypeCaller is not here for the same reason.
+
+  input: assets/samplesheet.csv
+  genome: GATK.GRCh38
+  wes: true
+
+  # Target BED, built once per capture kit by ../shared/build_bed.sh
+  intervals: CHANGE_ME     # e.g. ../references/target_pad30.bed
+
+  tools: mutect2,manta
+
+  # Splits calling into dozens of parallel chunks. At sarek's default an exome
+  # stays in one chunk and Mutect2 runs single-threaded for the whole run.
+  nucleotides_per_second: 1000
+
+  # 2500 for patterned flowcells such as NovaSeq. On unpatterned optics: 100.
+  markduplicates_pixel_distance: 2500
+
+  # Poly-G trimming matters on two-colour chemistry, which reads no signal as G.
+  trim_fastq: true
+  trim_nextseq: true
+  save_reference: true
+
+
+# -----------------------------------------------------------------------------
+# Stage 2 — nf-core/epitopeprediction: VCF -> mutated protein FASTA
+#
+# This is the stage that replaces a separate FASTQ-to-FASTA step. It builds the
+# protein sequences from the variant calls, not from reads, with bcftools,
+# Ensembl VEP and pVACtools generate_protein_fasta.
+#
+# There is no germline_vcf column here. The pipeline therefore builds each
+# peptide on the reference sequence, not on the patient's own background. A
+# peptide that carries an inherited variant outside the mutation site will have
+# the reference residue there and will not match the measured spectrum.
+# -----------------------------------------------------------------------------
+epitopeprediction_fasta:
+  _version: "3.2.0"
+  _note: |
+    run.sh writes this stage's samplesheet from patients.csv and sarek's output.
+    Each row carries the tumour-only VCF in `filename`. Expect roughly half of
+    those records to be germline, so treat every prediction as a candidate to
+    be confirmed, never as a called neoepitope.
+  _output_fasta: variant_fasta/<sample>.annotated.fasta
+
+  # Ensembl primary assembly FASTA, with a .fai alongside. Must be GRCh38, the
+  # same assembly sarek called against.
+  ref_fasta: CHANGE_ME     # e.g. ../references/Homo_sapiens.GRCh38.dna.primary_assembly.fa.gz
+
+  # VEP offline cache. Either a directory, a .tar.gz of one, or an s3:// path.
+  # Build it with: SPECIES=homo_sapiens ASSEMBLY=GRCh38 RELEASE=116 \
+  #   <epitopeprediction repo>/assets/download_vep_references.sh
+  # Or set vep_download_cache: true below and let the pipeline fetch ~20 GB.
+  vep_cache: CHANGE_ME     # e.g. ../references/vep_cache
+  vep_cache_version: 116
+  vep_species: homo_sapiens
+  vep_genome: GRCh38
+
+  # Predictors. mhcnuggets needs no licence. netmhcpan/netmhciipan need the
+  # vendor tarball via netmhcpan_path/netmhciipan_path.
+  tools: mhcnuggets,mhcnuggetsii
+
+  # Residues kept either side of the mutation in the FASTA. 25 covers any
+  # class I or class II peptide spanning the site. Affects the FASTA only.
+  mutation_flanking_aas: 25
+
+  # Also predict the wild-type counterpart of each variant peptide, so you can
+  # see whether the mutation actually changed binding.
+  wild_type: true
+
+  # Drop any variant peptide that also occurs in the normal human proteome.
+  # This is the one filter available here that removes some of the germline
+  # background a matched normal would have removed properly. It is weaker:
+  # it catches common inherited variants present in the reference proteome,
+  # not the ones private to this patient.
+  proteome_reference: CHANGE_ME   # e.g. ../references/UP000005640_reviewed.fasta
+
+  min_peptide_length_classI: 8
+  max_peptide_length_classI: 12
+  min_peptide_length_classII: 12
+  max_peptide_length_classII: 25
+
+
+# -----------------------------------------------------------------------------
+# Stage 3 — nf-core/mhcquant: MS raw files + FASTA -> identified peptides
+# -----------------------------------------------------------------------------
+mhcquant:
+  _version: "3.3.0"
+  _note: |
+    run.sh writes this stage's samplesheet from assets/ms_runs.tsv, filling the
+    `Fasta` column with each patient's own search database: the reference
+    proteome plus that patient's variant FASTA from stage 2. Decoys are added
+    by the pipeline; do not add them yourself.
+  _samplesheet: assets/ms_runs.tsv
+
+  # Immunopeptidomics: no protease, so no enzyme cleavage rule.
+  enzyme: unspecific cleavage
+
+  instrument: high_res
+  activation_method: HCD           # CID on an ion trap, HCD on an Orbitrap
+  precursor_mass_tolerance: 5
+  precursor_error_units: ppm
+  fragment_mass_tolerance: 0.01
+  prec_charge: 2:3
+  digest_mass_range: 800:2500
+
+  variable_mods: Oxidation (M)
+  number_mods: 3
+
+  # Class I ligands. For class II raise to 12:25 and use a class II preset.
+  peptide_min_length: 8
+  peptide_max_length: 12
+
+  fdr_level: peptide_level_fdrs
+  fdr_threshold: 0.01
+
+  rescoring_engine: percolator
+  feature_generators: deeplc,ms2pip
+  ms2pip_model: Immuno-HCD
+
+  quantify: true
+
+
+# -----------------------------------------------------------------------------
+# Stage 4 — nf-core/epitopeprediction: identified peptides -> binding predictions
+#
+# Peptide input needs no VEP cache and no reference FASTA. It only predicts
+# binding for the peptides the MS run actually identified.
+# -----------------------------------------------------------------------------
+epitopeprediction_binding:
+  _version: "3.2.0"
+  _note: |
+    run.sh writes this stage's samplesheet from mhcquant's peptide table. If the
+    table's peptide column is not called `sequence`, run.sh stops and tells you
+    the header it found; set peptide_col_name below to match.
+
+  peptide_col_name: sequence
+
+  tools: mhcnuggets,mhcnuggetsii
+
+  min_peptide_length_classI: 8
+  max_peptide_length_classI: 12
+  min_peptide_length_classII: 12
+  max_peptide_length_classII: 25
+
+  # Keep every peptide, not only the binders, so you can see what was measured
+  # and rejected. Set to true to publish binders only.
+  binder_only: false
+  wide_format_output: true

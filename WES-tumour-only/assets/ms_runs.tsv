@@ -1,0 +1,4 @@
+ID	Sample	Condition	ReplicateFileName
+1	P1	class_I	/abs/path/P1_run1.raw
+2	P1	class_I	/abs/path/P1_run2.raw
+3	P2	class_I	/abs/path/P2_run1.raw

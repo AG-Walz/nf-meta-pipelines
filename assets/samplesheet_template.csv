@@ -1,3 +1,0 @@
-patient,sex,status,sample,lane,fastq_1,fastq_2
-P1,NA,1,tumour_lib,L001,/abs/path/tumour.1.fastq.gz,/abs/path/tumour.2.fastq.gz
-P1,NA,0,normal_lib,L001,/abs/path/normal.1.fastq.gz,/abs/path/normal.2.fastq.gz

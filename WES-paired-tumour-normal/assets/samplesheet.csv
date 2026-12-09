@@ -1,0 +1,5 @@
+patient,sex,status,sample,lane,fastq_1,fastq_2
+P1,NA,1,P1_tumour,L001,/abs/path/P1_tumour.1.fastq.gz,/abs/path/P1_tumour.2.fastq.gz
+P1,NA,0,P1_normal,L001,/abs/path/P1_normal.1.fastq.gz,/abs/path/P1_normal.2.fastq.gz
+P2,NA,1,P2_tumour,L001,/abs/path/P2_tumour.1.fastq.gz,/abs/path/P2_tumour.2.fastq.gz
+P2,NA,0,P2_normal,L001,/abs/path/P2_normal.1.fastq.gz,/abs/path/P2_normal.2.fastq.gz
