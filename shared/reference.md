@@ -1,9 +1,18 @@
 # Reference
 
+How nf-core/sarek is used by both WES pipelines, and how to read what it writes.
+
+This was written for [`../WES-paired-tumour-normal`](../WES-paired-tumour-normal/). The target
+BED, `nextflow.config` and "What bites" sections apply to
+[`../WES-tumour-only`](../WES-tumour-only/) unchanged. Where a section is about the paired call or
+the germline VCF, it says so.
+
+Both pipelines write sarek's output under `results/sarek/`. Paths below are relative to that.
+
 ## The target BED
 
 `--intervals` restricts calling to the regions your kit sequenced, and it is the one input sarek
-will not build for you. `scripts/build_bed.sh` builds it: set `BEDS`, `FAI`, `PADDING` and `OUTPUT`
+will not build for you. `../shared/build_bed.sh` builds it: set `BEDS`, `FAI`, `PADDING` and `OUTPUT`
 at the top. Two of its steps are load-bearing.
 
 - **`bedtools sort -faidx` puts the regions in the reference's own contig order.** Plain `sort` is
@@ -40,40 +49,63 @@ P1,NA,0,normal_lib,L001,/abs/path/normal.1.fastq.gz,/abs/path/normal.2.fastq.gz
 - **`status` is 1 for tumour, 0 for normal.** Every patient needs exactly one 0.
 - **`sample`** is the library, one row per lane. `sex` may be `NA`.
 
-## What `run.sh` sets
+## What `pipeline.yaml` sets
 
-`SAMPLESHEET`, `OUTDIR`, `WORKDIR` and `INTERVALS` feed `--input`, `--outdir`, `-work-dir` and
-`--intervals`. `PROFILE` feeds `-profile` — change it if you use singularity or conda instead of
-docker. Leave `SAREK` at 3.9.0, the version this is validated against. `-c nextflow.config` carries
-resource overrides only; parameters passed that way produce errors. Give `OUTDIR` a new value each
-run (a date or cohort label) so results don't collide; keep `WORKDIR` the same across runs so
-`-resume` reuses cached tasks — recalibrated CRAMs, QC — instead of recomputing them.
+Every sarek setting lives in the `sarek:` block of a pipeline folder's `pipeline.yaml`. The keys
+are sarek's own parameter names, so the pipeline's documentation applies directly. Keys that start
+with `_` are notes for the reader. `run.sh` drops them before it hands the block to nextflow.
 
-`TOOLS` feeds `--tools`. The three `*_VS_*` switches pick which VCFs you get, and all three are on
-by default: the somatic VCF per pair, a germline VCF per normal — the pair
-[epitopeprediction](https://github.com/nf-core/epitopeprediction) takes as somatic calls plus
-germline context — and each tumour's own calls against the reference.
+`run.sh` sets four things itself. `--outdir` becomes `<run.outdir>/sarek`, so each stage keeps its
+own directory. `-work-dir` comes from `run.workdir`. `-profile` comes from `run.profile`.
+`-resume` is always on.
 
-| switch | what runs | where |
+Give `run.outdir` a new value each cohort so results do not collide. Keep `run.workdir` the same
+across runs so `-resume` reuses cached tasks, such as recalibrated CRAMs and QC, instead of
+recomputing them.
+
+`-c ../shared/nextflow.config` carries resource overrides only. Parameters passed that way produce
+errors.
+
+Leave `sarek._version` at 3.9.0, the version this is validated against. See the version table in
+the [top-level README](../README.md#pipeline-versions).
+
+### Which VCFs you get
+
+In the paired pipeline, `run.sh` launches sarek twice. The first run makes the somatic VCF per
+pair. The second run calls each normal alone against the reference, which makes the germline VCF.
+[epitopeprediction](https://github.com/nf-core/epitopeprediction) takes the first as somatic calls
+and the second as germline context.
+
+The second run also calls each sample alone in Mutect2's tumour-only mode, but only when
+`run.also_call_tumour_alone` is true in `pipeline.yaml`. The chain never reads that output. It is
+a diagnostic: it shows how much of a tumour-only call set is inherited. It is off by default,
+because Mutect2 on every sample again costs calling time.
+
+In the tumour-only pipeline, `run.sh` launches sarek once. There is no second run and no germline
+VCF.
+
+| run | what it calls | where |
 |---|---|---|
-| `TUMOUR_VS_NORMAL` | paired somatic call, first sarek run, on by default | `variant_calling/<tool>/<T>_vs_<N>/` |
-| `TUMOUR_VS_REF` | each tumour alone, on by default | `vs_reference/variant_calling/<tool>/<T>_only/` (Mutect2, Manta) and `<T>/` (Strelka, HaplotypeCaller) |
-| `NORMAL_VS_REF` | each normal alone, on by default | same, for `<N>` |
+| first | the paired somatic call | `variant_calling/<tool>/<T>_vs_<N>/` |
+| second | each normal alone against the reference | `vs_reference/variant_calling/<tool>/<N>/` (Strelka, HaplotypeCaller) and `<N>_only/` (Mutect2, Manta) |
 
-The `_VS_REF` switches add a second sarek run from the recalibrated CRAMs, so they cost calling
-time only. sarek routes a sample by `status` alone, so `run.sh` lists each selected sample twice
-under two made-up patients: `<sample>_only` with status 1 reaches Mutect2 in tumour-only mode and
-Manta, the bare id with status 0 reaches HaplotypeCaller, Strelka's germline model and Manta.
-Mutect2 has no germline mode, and sarek has no tumour-only Strelka. Mutect2 on a normal is not a
-germline call: what its filters let through is the patient's private variation, measured at
-682 PASS on a normal against 734 in the paired call. The germline call to use is HaplotypeCaller's.
+The second run starts from the recalibrated CRAMs, so it costs calling time only. sarek routes a
+sample by `status` alone, so `run.sh` lists each normal twice under two made-up patients:
+`<normal>_only` with status 1 reaches Mutect2 in tumour-only mode and Manta, and the bare id with
+status 0 reaches HaplotypeCaller, Strelka's germline model and Manta. Mutect2 has no germline
+mode, and sarek has no tumour-only Strelka.
+
+Mutect2 on a normal is not a germline call. What its filters let through is the patient's private
+variation, measured at 682 PASS on a normal against 734 in the paired call. **The germline call to
+use is HaplotypeCaller's.** The same number is why the tumour-only pipeline carries a warning:
+Mutect2 on a tumour with no normal passed 1,330 calls, about half of them inherited.
 
 | flag | why |
 |---|---|
 | `--genome GATK.GRCh38` | fetches the genome, its indexes, dbSNP, known indels, the gnomAD germline resource and a prebuilt BWA index. It also turns on BQSR and applies a 1000g panel of normals, which changes which calls PASS |
 | `--wes true` | targeted rather than whole-genome models |
 | `--intervals` | your target BED |
-| `--tools` | `TOOLS`. Manta is there only to hand Strelka indel candidates, and HaplotypeCaller only ever calls germline, so it does nothing in the paired run. **Pairing comes from the samplesheet's `status`, not from this flag** |
+| `--tools` | `sarek.tools` in `pipeline.yaml`. Manta is there only to hand Strelka indel candidates, and HaplotypeCaller only ever calls germline, so it does nothing in the paired run. **Pairing comes from the samplesheet's `status`, not from this flag** |
 | `--only_paired_variant_calling true` | keeps the germline call off the normal in the paired run, so every single-sample VCF comes from the second run and lives in one place |
 | `--nucleotides_per_second 1000` | splits calling into dozens of parallel chunks. At sarek's default an exome stays in one chunk and Mutect2 runs single-threaded for the whole run |
 | `--markduplicates_pixel_distance 2500` | for patterned flowcells such as NovaSeq. On unpatterned optics set it back to 100 |
@@ -95,7 +127,7 @@ memory ask for more when nextflow retries it.
 
 ## What you get
 
-Under `results/`:
+Under `results/sarek/`:
 
 | path | what |
 |---|---|
@@ -103,11 +135,12 @@ Under `results/`:
 | `variant_calling/mutect2/<T>_vs_<N>/*.mutect2.vcf.gz` | unfiltered; almost certainly not |
 | `variant_calling/strelka/<T>_vs_<N>/*.somatic_{snvs,indels}.vcf.gz` | the second caller, in two files. Its columns are `NORMAL` and `TUMOR`, and it has no `GT` field |
 | `variant_calling/manta/<T>_vs_<N>/` | structural variants; only here to feed Strelka indel candidates |
-| `vs_reference/variant_calling/mutect2/<sample>_only/*.mutect2.filtered.vcf.gz` | the sample alone, tumour-only mode, when a `_VS_REF` switch is on |
-| `vs_reference/variant_calling/strelka/<sample>/*.strelka.variants.vcf.gz` | the sample alone, germline mode. `*.genome.vcf.gz` next to it is the gVCF |
-| `vs_reference/variant_calling/haplotypecaller/<N>/<N>.haplotypecaller.filtered.vcf.gz` | **the germline VCF**, filtered by GATK's CNN tranches. Germline only, so no `<T>` directory appears unless `TUMOUR_VS_REF` is on |
-| `vs_reference/variant_calling/manta/<sample>_only/*.tumor_sv.vcf.gz`, `manta/<sample>/*.diploid_sv.vcf.gz` | structural variants, both modes |
-| `vs_reference/samplesheet.csv` | the sheet `run.sh` derived for the second run. Read it if a `_VS_REF` output is missing |
+| `vs_reference/variant_calling/mutect2/<N>_only/*.mutect2.filtered.vcf.gz` | the normal alone, tumour-only mode. Germline background, not a somatic call set |
+| `vs_reference/variant_calling/strelka/<N>/*.strelka.variants.vcf.gz` | the normal alone, germline mode. `*.genome.vcf.gz` next to it is the gVCF |
+| `vs_reference/variant_calling/haplotypecaller/<N>/<N>.haplotypecaller.filtered.vcf.gz` | **the germline VCF**, filtered by GATK's CNN tranches. This is what stage 2 reads |
+| `vs_reference/variant_calling/manta/<N>_only/*.tumor_sv.vcf.gz`, `manta/<N>/*.diploid_sv.vcf.gz` | structural variants, both modes |
+| `vs_reference/samplesheet.csv` | the sheet `run.sh` derived for the second run. Read it if a germline output is missing |
+| `vs_reference/variant_calling/mutect2/<T>_only/*.mutect2.filtered.vcf.gz` | each tumour alone, only when `run.also_call_tumour_alone` is true. About half germline |
 | `preprocessing/recalibrated/<sample>/` | CRAMs |
 | `multiqc/`, `reports/` | QC |
 | `reference/` | whatever sarek built rather than downloaded; often nearly empty |
@@ -129,7 +162,7 @@ bare sample ids. They will not match, and that is not a bug.
 
 ## Checking a run
 
-`run.sh` ends by writing `results/vcf_check.tsv`: one line per VCF with its genotype columns, its
+`run.sh` ends stage 1 by writing `results/sarek/vcf_check.tsv`: one line per VCF with its genotype columns, its
 record count and its PASS count. Read it against these values, measured on one exome pair at a
 49.6 Mb target:
 
@@ -141,6 +174,9 @@ record count and its PASS count. Read it against these values, measured on one e
 | `vs_reference/.../strelka/<N>/*.variants` | 44,383 records, 95 % PASS | should track HaplotypeCaller within a few percent |
 | `vs_reference/.../mutect2/<N>_only/*.filtered` | 682 PASS | germline the panel of normals cannot remove; not evidence of anything in the normal |
 | `vs_reference/.../mutect2/<T>_only/*.filtered` | 1,330 PASS against 734 paired | about half germline, by the line above; not a somatic call set |
+
+The two `<sample>_only` rows appear only when `run.also_call_tumour_alone` is true. The germline
+row is always there.
 
 The germline VCF keeps its non-PASS records, tagged with CNN tranche filters, so epitopeprediction
 must select PASS. Of the 734 somatic PASS calls, the 150 bp windows around them held 160 PASS
